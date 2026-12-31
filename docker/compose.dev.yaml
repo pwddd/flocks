@@ -1,0 +1,33 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["flocks", "serve", "--host", "0.0.0.0", "--port", "5173", "--reload"]
+    volumes:
+      - ../flocks:/opt/flocks/flocks:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:5173"
+  web:
+    image: ${FLOCKS_IMAGE}
+    pull_policy: never
+    working_dir: /opt/flocks/webui
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+    environment:
+      FLOCKS_API_PROXY_TARGET: http://app:5173
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ../webui/src:/opt/flocks/webui/src:ro
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:5173"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5173/"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  db:
+    ports:
+      - "127.0.0.1:${PG_PORT:-5433}:5432"

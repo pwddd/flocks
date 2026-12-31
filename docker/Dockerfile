@@ -30,8 +30,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /opt/flocks
 
-COPY . .
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
@@ -69,9 +67,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN sed -i 's/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen zh_CN.UTF-8 \
-    && useradd --create-home --shell /bin/bash flocks \
-    && chmod +x ./scripts/install.sh ./scripts/container-start.sh \
+    && useradd --create-home --shell /bin/bash flocks
+
+# Keep tests and deployment files out of the dependency and WebUI build layer.
+COPY pyproject.toml uv.lock README.md ./
+COPY flocks/ flocks/
+COPY scripts/ scripts/
+COPY tui/ tui/
+COPY webui/ webui/
+RUN --mount=type=cache,target=/var/cache/uv \
+    --mount=type=cache,target=/var/cache/npm \
+    export UV_LINK_MODE=copy UV_CACHE_DIR=/var/cache/uv npm_config_cache=/var/cache/npm \
     && bash ./scripts/install.sh \
+    && uv sync --locked --group dev \
     && AGENT_BROWSER_BIN="$(npm prefix -g)/bin/agent-browser" \
     && if [ ! -x "$AGENT_BROWSER_BIN" ] && [ -x "/home/flocks/.npm-global/bin/agent-browser" ]; then \
          AGENT_BROWSER_BIN="/home/flocks/.npm-global/bin/agent-browser"; \
@@ -82,11 +90,12 @@ RUN sed -i 's/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen \
        fi \
     && if [ "$AGENT_BROWSER_BIN" != "/usr/local/bin/agent-browser" ]; then \
          ln -sf "$AGENT_BROWSER_BIN" /usr/local/bin/agent-browser; \
-       fi \
-    && (cd ./webui && npm run build)
-
-RUN mkdir -p "$HOME/.flocks" "$HOME/.flocks/config" "$HOME/.agent-browser" \
+    fi \
+    && mkdir -p "$HOME/.flocks" "$HOME/.flocks/config" "$HOME/.agent-browser" \
     && chown -R flocks:flocks /opt/flocks "$HOME"
+
+COPY --chown=flocks:flocks . .
+RUN chmod +x ./scripts/install.sh ./scripts/container-start.sh
 
 EXPOSE 5173
 

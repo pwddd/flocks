@@ -53,6 +53,7 @@ logs/
 # Environment
 .env
 .env.local
+/docker/.local/
 .env.*.local
 
 # Secrets (API keys, credentials)
