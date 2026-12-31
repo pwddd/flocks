@@ -183,7 +183,7 @@ async def _get_db() -> aiosqlite.Connection:
         db_path = Storage.get_db_path()
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        _db_conn = await aiosqlite.connect(
+        _db_conn = await Storage.open_persistent(
             str(db_path),
             timeout=Storage._sqlite_timeout_s,
         )

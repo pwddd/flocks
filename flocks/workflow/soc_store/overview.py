@@ -1,11 +1,11 @@
 """
-What the SOC overview page reads, from SQLite.
+Queries for the SOC overview page.
 
 The page's handlers (``soc_ui/soc_overview/api/handlers.py``) hold no SQL: they
 ask here for the alert records of a date range and for a workflow's call
 counts, and work the overview out of them.
 
-The alert records come from ``soc.db``.  ``access/soc_alerts.json`` beside the
+On SQLite the alert records come from ``soc.db``.  ``access/soc_alerts.json`` beside the
 suite's pages may name another file, table or columns under ``sqlite``; the
 page hands that file's content to :func:`settings` as it read it.
 
@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,7 +27,7 @@ from typing import Any, Optional
 from . import _paths
 
 #: What the page shows as the kind of store behind its figures.
-DATA_SOURCE = "sqlite"
+DATA_SOURCE = "postgresql" if _paths.postgres.enabled() else "sqlite"
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -63,14 +62,14 @@ def workflow_call_count(workflow_name: str, date: str = None) -> dict:
 
     empty = {"callCount": 0, "dupCount": 0, "uniqueCount": 0}
     workflow_db = _paths.workflow_db()
-    if not workflow_db.is_file():
+    if not _paths.runtime_available(workflow_db):
         return empty
 
     try:
         if date:
             start = int(datetime.strptime(date, "%Y-%m-%d").timestamp() * 1000)
             end = start + 86400 * 1000
-            with sqlite3.connect(workflow_db) as conn:
+            with _paths.runtime_reader(workflow_db) as conn:
                 rows = conn.execute(
                     """
                     SELECT output_results
@@ -100,7 +99,7 @@ def workflow_call_count(workflow_name: str, date: str = None) -> dict:
                 "uniqueCount": unique_count,
             }
         else:
-            with sqlite3.connect(workflow_db) as conn:
+            with _paths.runtime_reader(workflow_db) as conn:
                 row = conn.execute(
                     "SELECT call_count FROM workflow_stats WHERE workflow_id = ?",
                     (workflow_name,),
@@ -135,6 +134,9 @@ def settings(config: Optional[dict[str, Any]] = None, config_dir: Optional[Path]
     *config* is the content of ``access/soc_alerts.json`` (its ``sqlite`` part
     is read here), *config_dir* the directory a relative path in it starts from.
     """
+    # A local SQLite source override must never grant access to other PG tables.
+    if _paths.postgres.enabled():
+        config = {}
     raw = config.get("sqlite") if isinstance(config, dict) else None
     section = raw if isinstance(raw, dict) else {}
     configured = _read_config_string(os.environ.get("FLOCKS_SOC_ALERTS_SQLITE_DB"), section.get("dbPath"))
@@ -162,14 +164,14 @@ def source_status(settings: dict[str, Any]) -> dict[str, Any]:
     return {
         "dataSource": DATA_SOURCE,
         "path": settings["db_path"],
-        "exists": settings["db_path"].is_file(),
+        "exists": _paths.runtime_available(settings["db_path"]),
         "workflowStatsDb": str(_paths.workflow_db()),
     }
 
 
 def find_sources(settings, start_date, end_date, start_time=None, end_time=None):
     db_path = settings["db_path"]
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return []
 
     where = [f"{settings['date_column']} BETWEEN ? AND ?"]
@@ -186,7 +188,7 @@ def find_sources(settings, start_date, end_date, start_time=None, end_time=None)
         f"ORDER BY {settings['date_column']}"
     )
     try:
-        with sqlite3.connect(db_path) as conn:
+        with _paths.runtime_reader(db_path) as conn:
             rows = conn.execute(query, params).fetchall()
     except Exception:
         return []
@@ -212,7 +214,7 @@ def find_sources(settings, start_date, end_date, start_time=None, end_time=None)
 
 def available_dates(settings):
     db_path = settings["db_path"]
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return []
     query = (
         f"SELECT DISTINCT {settings['date_column']} AS asset_date "
@@ -221,7 +223,7 @@ def available_dates(settings):
         f"ORDER BY {settings['date_column']}"
     )
     try:
-        with sqlite3.connect(db_path) as conn:
+        with _paths.runtime_reader(db_path) as conn:
             rows = conn.execute(query).fetchall()
     except Exception:
         return []
@@ -241,7 +243,7 @@ def iter_records(settings, source):
         f"ORDER BY {settings['event_time_column']}, rowid"
     )
     try:
-        with sqlite3.connect(settings["db_path"]) as conn:
+        with _paths.runtime_reader(settings["db_path"]) as conn:
             rows = conn.execute(query, params).fetchall()
     except Exception:
         return

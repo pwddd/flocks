@@ -148,14 +148,17 @@ class WorkflowStore:
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
         async def _open_and_migrate() -> None:
-            cls._conn = await aiosqlite.connect(
+            cls._conn = await Storage.open_persistent(
                 db_path,
                 timeout=Storage._sqlite_timeout_s,
                 isolation_level=None,
             )
             cls._conn.row_factory = aiosqlite.Row
             await Storage.configure_connection(cls._conn)
-            await cls._conn.executescript(_WORKFLOW_DDL)
+            ddl = _WORKFLOW_DDL
+            if Storage.uses_postgres():
+                ddl = ddl.replace("workflow_executions (", "workflow_executions (insertion_order BIGSERIAL,")
+            await cls._conn.executescript(ddl)
             for stmt in _INDEX_STMTS:
                 await cls._conn.execute(stmt)
             await cls._conn.commit()
@@ -163,7 +166,7 @@ class WorkflowStore:
             # this connection to a writer: an intervening completion commit
             # would make that snapshot fail with SQLITE_BUSY_SNAPSHOT.
             await cls._conn.execute("PRAGMA query_only=ON")
-            cls._completion_conn = await aiosqlite.connect(
+            cls._completion_conn = await Storage.open_persistent(
                 db_path,
                 timeout=Storage._sqlite_timeout_s,
                 isolation_level=None,
@@ -175,7 +178,8 @@ class WorkflowStore:
             cls._db_path = db_path
             cls._completion_lock = asyncio.Lock()
             cls._writer_open_lock = asyncio.Lock()
-            await cls._migrate_legacy_kv()
+            if not Storage.uses_postgres():
+                await cls._migrate_legacy_kv()
 
         try:
             await _open_and_migrate()
@@ -271,7 +275,7 @@ class WorkflowStore:
                 if not cls._initialized or open_lock is not cls._writer_open_lock:
                     continue
                 if cls._completion_conn is None:
-                    conn = await aiosqlite.connect(
+                    conn = await Storage.open_persistent(
                         cls.get_db_path(), timeout=Storage._sqlite_timeout_s, isolation_level=None
                     )
                     try:

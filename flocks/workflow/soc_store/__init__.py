@@ -1,5 +1,5 @@
 """
-The SOC suite's data, on SQLite.
+The SOC suite's data on the active database backend.
 
 The alert operations suite (the triage workflow, the SOC pages, the query
 tool) keeps no database code of its own.  It writes and reads through this
@@ -24,10 +24,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from . import _paths
 from .triage import ensure_schema, persist_triage_alerts
 
-#: The database backend this implementation is for.
-BACKEND = "sqlite"
+BACKEND = "postgresql" if _paths.postgres.enabled() else "sqlite"
 
 #: How a caller should batch alerts for one ``write_alerts`` call.  A backend
 #: may refuse a larger call; this one does not.

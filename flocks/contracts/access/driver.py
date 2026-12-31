@@ -6,6 +6,7 @@ import dataclasses
 import json
 import re
 import sqlite3
+from contextlib import closing, contextmanager
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -67,7 +68,7 @@ class DriverProxy:
 
 
 def _soc_alerts_plan(plan: QueryPlan) -> QueryPlan:
-    """The plan against the SOC alert store: here, JSON records in a SQLite file."""
+    """Bind the SOC contract to the runtime's own alert store."""
     from flocks.workflow.soc_store import alerts
 
     options = dict(plan.binding.driver_options)
@@ -77,12 +78,27 @@ def _soc_alerts_plan(plan: QueryPlan) -> QueryPlan:
     db_path = Path(source.pop("db_path"))
     binding = dataclasses.replace(
         plan.binding,
-        adapter_kind="builtin-sqlite-json",
+        adapter_kind=SOC_ALERTS_ADAPTER_KIND,
         source_root=db_path,
         driver_allowlist_roots=(db_path.parent,),
         driver_options={**options, **source},
     )
     return dataclasses.replace(plan, binding=binding)
+
+
+@contextmanager
+def _contract_rows(db_path, query, params, use_postgres):
+    if use_postgres:
+        from flocks.storage.postgres import report_reader
+
+        with report_reader(MAX_SCAN_SECONDS) as reader:
+            with reader.conn.cursor(name="soc_alert_records") as cursor:
+                cursor.itersize = 64
+                cursor.execute(query.replace("?", "%s"), params or None)
+                yield cursor
+    else:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            yield conn.execute(query, params)
 
 
 class SqliteJsonDriverExecutor:
@@ -99,7 +115,10 @@ class SqliteJsonDriverExecutor:
         # A store nobody has written to yet (no file, or an empty database
         # without the table) is an empty data source, not a broken one: the
         # SOC alert pages are opened before the first alert is ingested.
-        if not db_path.is_file():
+        from flocks.storage import postgres
+
+        use_postgres = plan.binding.adapter_kind == SOC_ALERTS_ADAPTER_KIND and postgres.enabled()
+        if not use_postgres and not db_path.is_file():
             return _empty_sqlite_result(db_path)
         projection = record_column + (f", {row_id_column}" if row_id_column else "")
         query = f"SELECT {projection} FROM {table}"
@@ -126,14 +145,13 @@ class SqliteJsonDriverExecutor:
         parse_errors = 0
         facets = _FilterOptions(plan)
         try:
-            connection = sqlite3.connect(db_path)
-            try:
+            with _contract_rows(db_path, query, query_params, use_postgres) as records:
                 raw_records = []
                 started = time.monotonic()
                 scanned_bytes = 0
                 # Row by row, within a budget: a wide range must not pull a
                 # whole table into memory.
-                for count, source_row in enumerate(connection.execute(query, query_params), start=1):
+                for count, source_row in enumerate(records, start=1):
                     raw = source_row[0]
                     scanned_bytes += len(raw.encode("utf-8")) if isinstance(raw, str) else 0
                     if (count > MAX_SCAN_ROWS or scanned_bytes > MAX_SCAN_BYTES
@@ -144,8 +162,6 @@ class SqliteJsonDriverExecutor:
                             admin_message="SQLite contract scan exceeded its row, byte or time budget.",
                         )
                     raw_records.append(source_row)
-            finally:
-                connection.close()
         except sqlite3.OperationalError as exc:
             # Let SQLite resolve the table name itself (case-insensitive; views
             # are not a supported source, the query orders by rowid) and only

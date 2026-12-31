@@ -1,10 +1,10 @@
 """
-What the SOC dashboard page reads, from SQLite.
+Queries for the SOC dashboard page.
 
 The page's handlers (``soc_ui/soc_dashboard/api/handlers.py``) hold no SQL: they
 ask here for the alert figures, the activity feed, the workflow and task
 summaries and the token usage, and lay the answers out.  The alert figures come
-from ``soc.db``, through a facts table kept up to date by triggers on
+through a facts table kept up to date by triggers on
 ``alert_records``; the rest is read from the runtime's own databases.
 
 A database backend replaces ``flocks.workflow.soc_store`` as a whole (see
@@ -20,7 +20,6 @@ import re
 import sqlite3
 import time
 from collections import Counter, OrderedDict
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,7 +28,7 @@ from threading import Lock, RLock
 from . import _paths
 
 #: What the page shows as the kind of store behind its figures.
-DATA_SOURCE = "sqlite"
+DATA_SOURCE = "postgresql" if _paths.postgres.enabled() else "sqlite"
 
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -145,6 +144,10 @@ _FACT_COLUMN_DEFINITIONS = {
 
 
 def _json_value(prefix, path):
+    if _paths.postgres.enabled() and prefix == "NEW":
+        if path == "triage_ms":
+            return "CASE WHEN doc->>'triage_ms' ~ '^[0-9]{1,18}$' THEN doc->>'triage_ms' END"
+        return f"(doc->>'{path}')"
     return (
         f"CASE WHEN json_valid({prefix}.record_json) "
         f"THEN json_extract({prefix}.record_json, '$.{path}') END"
@@ -376,8 +379,12 @@ def _create_dashboard_triggers(conn):
 
 
 def ensure_schema():
+    if _paths.postgres.enabled():
+        from .triage import ensure_schema as ensure_alert_schema
+        ensure_alert_schema()
+        return True
     db_path = _paths.soc_db()
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return False
     stat = db_path.stat()
     identity = (str(db_path), getattr(stat, "st_ino", 0))
@@ -555,7 +562,7 @@ def _maybe_prune_activity():
         if now - _activity_pruned_at < ACTIVITY_PRUNE_INTERVAL:
             return
         try:
-            with sqlite3.connect(_paths.soc_db(), timeout=5) as conn:
+            with _paths.runtime_reader(_paths.soc_db(), timeout=5, writable=True) as conn:
                 conn.execute(
                     f"DELETE FROM {ACTIVITY_TABLE} WHERE activity_id <= "
                     f"(SELECT COALESCE(MAX(activity_id), 0) - ? FROM {ACTIVITY_TABLE})",
@@ -588,13 +595,17 @@ def token_usage():
         "dailyLabels": [],
         "source": "usage_records",
     }
-    if not _paths.usage_db().is_file():
+    if not _paths.runtime_available(_paths.usage_db()):
         return empty
 
-    try:
-        mtime_ns = _paths.usage_db().stat().st_mtime_ns
-    except Exception:
-        mtime_ns = 0
+    if _paths.postgres.enabled():
+        from flocks.provider.usage_service import usage_revision
+        mtime_ns = usage_revision()
+    else:
+        try:
+            mtime_ns = _paths.usage_db().stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
     now_monotonic = time.monotonic()
     with _cache_lock:
         cached_value = _token_usage_cache.get("value")
@@ -616,7 +627,7 @@ def token_usage():
     }
 
     try:
-        with sqlite3.connect(f"file:{_paths.usage_db()}?mode=ro", uri=True, timeout=1.0) as conn:
+        with _paths.runtime_reader(_paths.usage_db()) as conn:
             conn.execute("PRAGMA query_only = ON")
             if not _table_exists(conn, "usage_records"):
                 return {**empty, "dailyLabels": labels, "dailySeries": [0] * 7}
@@ -965,11 +976,11 @@ def workflow_denoise_stats(
             return cached["value"]
 
     empty = _empty_workflow_denoise_stats()
-    if not _paths.workflow_db().is_file():
+    if not _paths.runtime_available(_paths.workflow_db()):
         return empty
 
     try:
-        with sqlite3.connect(_paths.workflow_db()) as conn:
+        with _paths.runtime_reader(_paths.workflow_db(), writable=True) as conn:
             sample_deltas = _workflow_stats_sample_deltas(
                 conn,
                 workflow_name,
@@ -1049,11 +1060,11 @@ def workflow_progress(
     end_time: int = 0,
 ) -> dict:
     unavailable = {"callCount": None, "latestStartedAt": None}
-    if not _paths.workflow_db().is_file():
+    if not _paths.runtime_available(_paths.workflow_db()):
         return unavailable
 
     try:
-        with sqlite3.connect(_paths.workflow_db()) as conn:
+        with _paths.runtime_reader(_paths.workflow_db(), writable=True) as conn:
             if start_time > 0 and end_time > 0:
                 sample_deltas = _workflow_stats_sample_deltas(
                     conn,
@@ -1185,15 +1196,16 @@ def workflow_recent_events(
 
 
 def _read_workflow_recent_events(workflow_name, start_time, end_time, limit, snapshot):
-    if not _paths.workflow_db().is_file():
+    if not _paths.runtime_available(_paths.workflow_db()):
         if snapshot is not None:
             snapshot.update(complete=False, available=False)
         return []
     workflow_stage = "triage" if workflow_name in TRIAGE_WORKFLOW_IDS else "denoise"
     try:
-        with closing(sqlite3.connect(f"{_paths.workflow_db().resolve().as_uri()}?mode=ro", uri=True, timeout=0.2)) as conn:
+        with _paths.runtime_reader(_paths.workflow_db(), timeout=0.2) as conn:
             deadline = time.monotonic() + 0.2
-            conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 100)
+            if isinstance(conn, sqlite3.Connection):
+                conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 100)
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN")
             execution_columns = {
@@ -1290,10 +1302,10 @@ def _read_workflow_recent_events(workflow_name, start_time, end_time, limit, sna
                 "stage": workflow_stage,
                 "status": event_status,
                 "occurredAt": datetime.fromtimestamp(
-                    _safe_int(started_at) / 1000
+                    _safe_int(started_at) / 1000, tz=timezone.utc
                 ).astimezone().isoformat(timespec="seconds"),
                 "updatedAt": datetime.fromtimestamp(
-                    _safe_int(row["updated_at"] or started_at) / 1000
+                    _safe_int(row["updated_at"] or started_at) / 1000, tz=timezone.utc
                 ).astimezone().isoformat(timespec="milliseconds"),
                 "triggerSource": "workflow_execution",
                 "workflowId": workflow_name,
@@ -1396,10 +1408,10 @@ def _today_bounds():
 
 
 def task_center_tasks(limit=12):
-    if not _paths.task_db().is_file():
+    if not _paths.runtime_available(_paths.task_db()):
         return 0, [], 0, 0, 0
     try:
-        with sqlite3.connect(f"file:{_paths.task_db()}?mode=ro", uri=True, timeout=1.0) as conn:
+        with _paths.runtime_reader(_paths.task_db()) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
             if not (
@@ -1722,10 +1734,10 @@ def _workflow_link_context(latest):
 
 
 def task_center_workflows(limit=12, include_mock=False):
-    if not _paths.workflow_db().is_file():
+    if not _paths.runtime_available(_paths.workflow_db()):
         return [], 0, 0, 0
     try:
-        with sqlite3.connect(f"file:{_paths.workflow_db()}?mode=ro", uri=True, timeout=1.0) as conn:
+        with _paths.runtime_reader(_paths.workflow_db(), writable=True) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
             if not (
@@ -1999,7 +2011,7 @@ def activity(params):
     bootstrap = str(params.get("bootstrap") or "").strip().lower() == "latest"
     limit = max(1, min(_safe_int(params.get("limit") or ACTIVITY_DEFAULT_LIMIT), ACTIVITY_MAX_LIMIT))
 
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return _activity_response(
             [],
             0,
@@ -2014,7 +2026,7 @@ def activity(params):
     cursor_reset = bool(raw_cursor and cursor is None)
 
     try:
-        with sqlite3.connect(db_path) as conn:
+        with _paths.runtime_reader(db_path, timeout=30) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
             if not (
@@ -2462,7 +2474,7 @@ def _settings():
 def find_sources(start_date, end_date, start_time=0, end_time=0):
     settings = _settings()
     db_path = settings["db_path"]
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return []
 
     time_clause = ""
@@ -2478,7 +2490,7 @@ def find_sources(start_date, end_date, start_time=0, end_time=0):
         f"ORDER BY {settings['date_column']}"
     )
     try:
-        with sqlite3.connect(db_path) as conn:
+        with _paths.runtime_reader(db_path, timeout=30) as conn:
             rows = conn.execute(query, query_params).fetchall()
     except Exception:
         return []
@@ -2493,7 +2505,7 @@ def find_sources(start_date, end_date, start_time=0, end_time=0):
                 path=db_path,
                 role="denoise",
                 date=asset_date,
-                data_source="sqlite",
+                data_source=DATA_SOURCE,
                 record_count=int(record_count or 0),
                 start_time=start_time,
                 end_time=end_time,
@@ -2505,7 +2517,7 @@ def find_sources(start_date, end_date, start_time=0, end_time=0):
 def available_dates():
     settings = _settings()
     db_path = settings["db_path"]
-    if not db_path.is_file():
+    if not _paths.runtime_available(db_path):
         return []
     query = (
         f"SELECT DISTINCT {settings['date_column']} AS asset_date "
@@ -2514,7 +2526,7 @@ def available_dates():
         f"ORDER BY {settings['date_column']}"
     )
     try:
-        with sqlite3.connect(db_path) as conn:
+        with _paths.runtime_reader(db_path, timeout=30) as conn:
             rows = conn.execute(query).fetchall()
     except Exception:
         return []
@@ -2538,7 +2550,7 @@ def read_denoise(paths, workflow_call_count):
         where_clause += f" AND {event_time_column} BETWEEN ? AND ?"
         query_params.extend((start_time, end_time))
     try:
-        with sqlite3.connect(settings["db_path"]) as conn:
+        with _paths.runtime_reader(settings["db_path"], timeout=30) as conn:
             rows = conn.execute(
                 f"SELECT {date_column}, COUNT(*), "
                 f"COALESCE(SUM(CASE WHEN \"is_duplicate\" = 1 THEN 1 ELSE 0 END), 0), "
@@ -2771,7 +2783,7 @@ def read_triage(paths):
         f"NOT {cache_condition} AND NOT {follower_condition} AND NOT ({failed_condition})"
     )
     try:
-        with sqlite3.connect(settings["db_path"]) as conn:
+        with _paths.runtime_reader(settings["db_path"], timeout=30) as conn:
             row = conn.execute(
                 f"SELECT COUNT(*), "
                 f"COALESCE(SUM(CASE WHEN {cache_condition} THEN 1 ELSE 0 END), 0), "
@@ -2922,7 +2934,7 @@ def iter_records(source, *, triage_only=False):
         f"ORDER BY {settings['event_time_column']}, rowid"
     )
     try:
-        with sqlite3.connect(settings["db_path"]) as conn:
+        with _paths.runtime_reader(settings["db_path"], timeout=30) as conn:
             cursor = conn.execute(query, query_params)
             for row in cursor:
                 try:
@@ -3029,12 +3041,12 @@ def source_status():
     alerts, workflow, tasks, usage = _paths.soc_db(), _paths.workflow_db(), _paths.task_db(), _paths.usage_db()
     return {
         "dataSource": DATA_SOURCE,
-        "mode": "sqlite-only",
+        "mode": "postgresql" if _paths.postgres.enabled() else "sqlite-only",
         "alertsDb": alerts,
         "workflowDb": workflow,
         "tasksDb": tasks,
         "usageDb": usage,
-        "alertsAvailable": alerts.is_file(),
-        "workflowAvailable": workflow.is_file(),
-        "tasksAvailable": tasks.is_file(),
+        "alertsAvailable": _paths.runtime_available(alerts),
+        "workflowAvailable": _paths.runtime_available(workflow),
+        "tasksAvailable": _paths.runtime_available(tasks),
     }

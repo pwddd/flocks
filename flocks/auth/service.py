@@ -120,7 +120,7 @@ class LocalAuthBackend:
     async def init(cls) -> None:
         await Storage.init()
         db_path = Storage.get_db_path()
-        if cls._initialized and cls._initialized_db_path == str(db_path) and db_path.exists():
+        if cls._initialized and cls._initialized_db_path == str(db_path) and (Storage.uses_postgres() or db_path.exists()):
             return
         # Switching to a new DB path (common in tests) must clear cached state.
         cls._has_users_cached = False
@@ -284,6 +284,8 @@ class LocalAuthBackend:
         db_path = Storage.get_db_path()
         async with Storage.connect(db_path) as db:
             try:
+                if only_if_no_users and Storage.uses_postgres():
+                    await db.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
                 cursor = await db.execute(sql, params)
                 await db.commit()
             except Exception as exc:

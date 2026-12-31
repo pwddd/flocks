@@ -39,6 +39,12 @@ def default_store() -> Store:
         from .sqlite_store import SQLiteStore
 
         return SQLiteStore(data_dir() / "scene_data.db")
+    from flocks.storage import postgres
+
+    if postgres.enabled():
+        from .postgres_store import PostgresStore
+
+        return PostgresStore()
     from flocks import coordination
 
     provider = getattr(coordination, "scene_data_store", None)

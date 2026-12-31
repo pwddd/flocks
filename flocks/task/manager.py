@@ -1054,6 +1054,8 @@ class TaskManager:
 
     @classmethod
     def _legacy_tables_exist(cls) -> bool:
+        if Storage.uses_postgres():
+            return False
         for db_path in cls._legacy_table_db_paths():
             if not db_path.exists():
                 continue
