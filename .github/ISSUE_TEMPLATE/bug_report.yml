@@ -18,6 +18,7 @@ body:
         - MCP / LSP
         - Channel (WeCom/Lark/DingTalk)
         - Docker / Deployment
+        - Storage / PostgreSQL
         - Other
     validations:
       required: true
@@ -77,6 +78,7 @@ body:
         - Linux (CentOS/RHEL)
         - Linux (Other)
         - Windows
+        - Windows with WSL 2
         - Docker Container
     validations:
       required: true
