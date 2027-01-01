@@ -1,0 +1,45 @@
+name: Deployment or migration problem
+description: Report a Docker Compose, PostgreSQL or SQLite import failure.
+title: "[Deployment] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Remove passwords, connection strings, tokens and personal data. Never attach database dumps or secret files.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Environment
+      options:
+        - Compose test
+        - Compose development
+        - Compose production
+        - Local application
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: Include Flocks commit or image tag, OS, WSL if applicable, Docker Engine, Compose and PostgreSQL versions.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include sanitized commands and whether you started with an empty database, an import or a restored backup.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+      description: For imports, include source filenames and expected and actual row counts if available.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs and service health
+      render: shell

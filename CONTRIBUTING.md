@@ -122,6 +122,7 @@ Please validate your change according to its scope:
 
 - Documentation changes: verify links, commands, filenames, and paths.
 - Python changes: run the relevant tests; for shared infrastructure changes, run broader coverage.
+- Storage and deployment changes: run `python3 docker/stack.py test` with Docker Compose and include the result in the PR. See the [Compose guide](docker/README.md) for setup and migration checks.
 - Frontend changes: run at least `npm run lint` and `npm run build`.
 - Cross-cutting changes: include enough automated or manual verification to show that the change works as intended.
 

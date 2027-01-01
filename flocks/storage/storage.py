@@ -16,6 +16,8 @@ import sqlite3
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 import json
 import aiosqlite
+
+from flocks.storage import postgres
 from datetime import datetime
 from pydantic import BaseModel
 
@@ -251,9 +253,20 @@ class Storage:
         """Return the storage DB path for a prefix-scoped KV operation."""
         return cls.get_db_path()
 
+    uses_postgres = staticmethod(postgres.enabled)
+
+    @classmethod
+    async def open_persistent(cls, path, **kwargs):
+        if postgres.enabled():
+            return await postgres.connect(autocommit=True)
+        cls._require_sqlite_backend()
+        return await aiosqlite.connect(path, **kwargs)
+
     @classmethod
     async def configure_connection(cls, conn: aiosqlite.Connection) -> aiosqlite.Connection:
         """Apply the runtime SQLite contract to an async connection."""
+        if postgres.enabled():
+            return conn
         await conn.execute(f"PRAGMA journal_mode={cls._sqlite_journal_mode}")
         await conn.execute(f"PRAGMA synchronous={cls._sqlite_synchronous}")
         await conn.execute(f"PRAGMA busy_timeout={cls._sqlite_busy_timeout_ms}")
@@ -964,6 +977,13 @@ class Storage:
     @asynccontextmanager
     async def connect(cls, db_path: Optional[Path] = None) -> AsyncIterator[aiosqlite.Connection]:
         """Open a configured async SQLite connection for the active storage DB."""
+        if postgres.enabled():
+            conn = await postgres.connect()
+            try:
+                yield conn
+            finally:
+                await conn.close()
+            return
         cls._require_sqlite_backend()
         target = Path(db_path) if db_path is not None else cls.get_db_path()
         cls._assert_active_db_identity(target)
@@ -1134,6 +1154,15 @@ class Storage:
         Args:
             db_path: Path to SQLite database file
         """
+        if postgres.enabled():
+            if cls._initialized and cls._init_pid == os.getpid():
+                return
+            cls._db_path = Path(db_path) if db_path else cls.get_db_path()
+            cls._db_identity = None
+            await cls._bootstrap_schema()
+            cls._init_pid = os.getpid()
+            cls._initialized = True
+            return
         cls._require_sqlite_backend()
         if db_path is None:
             data_dir = Config.get_data_path()
@@ -1296,7 +1325,7 @@ class Storage:
         """
         if cls._db_path is None:
             return (0, 0, 0)
-        if not cls._db_path.exists():
+        if postgres.enabled() or not cls._db_path.exists():
             return (0, 0, 0)
         valid_modes = {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}
         mode_normalised = mode.upper()
@@ -1351,6 +1380,11 @@ class Storage:
         process is exiting regardless.
         """
         if not cls._initialized:
+            return
+        if postgres.enabled():
+            cls._initialized = False
+            cls._init_pid = None
+            cls._db_identity = None
             return
         if (
             cls._db_path is not None
@@ -1444,6 +1478,12 @@ class Storage:
         rename) bootstraps a fresh database in its place.
         """
         await cls._ensure_storage_table(cls._db_path)
+        if postgres.enabled():
+            from flocks.workflow.soc_store.postgres import schema
+
+            async with cls.connect() as db:
+                await db.executescript(schema())
+                await db.commit()
 
         # Initialize vector storage tables (for memory system)
         try:
@@ -1452,6 +1492,8 @@ class Storage:
             vector_status = await ensure_vector_tables(cls._db_path)
             cls._log.info("storage.vector.initialized", vector_status)
         except Exception as e:
+            if postgres.enabled():
+                raise
             cls._log.warn("storage.vector.init.failed", {"error": str(e)})
 
         from flocks.storage.session_search import ensure_session_search_tables
@@ -1489,9 +1531,12 @@ class Storage:
                     target=str(cls._db_path),
                 )
             except Exception as e:
+                if postgres.enabled():
+                    raise
                 cls._log.warn("storage.extension_ddl.failed", {"error": str(e)})
 
-        await cls._assert_integrity_check_ok(cls._db_path)
+        if not postgres.enabled():
+            await cls._assert_integrity_check_ok(cls._db_path)
 
     @classmethod
     async def _create_model_management_tables(cls) -> None:
@@ -1570,6 +1615,8 @@ class Storage:
                     try:
                         await db.execute(stmt)
                     except Exception:
+                        if postgres.enabled():
+                            raise
                         pass  # Index already exists
 
                 await db.commit()
@@ -1621,7 +1668,7 @@ class Storage:
         if (
             not cls._initialized
             or cls._db_path is None
-            or not cls._db_path.exists()
+            or (not postgres.enabled() and not cls._db_path.exists())
             or identity_changed
         ):
             await cls.init(cls._db_path)

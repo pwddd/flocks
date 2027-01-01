@@ -49,6 +49,14 @@ _CACHE_REPORTED_SQL = "cache_reported = 1"
 # offset only narrows the scan, so idx_usage_time stays usable.
 _MAX_UTC_OFFSET = timedelta(hours=24)
 _UTC_FUNCTION = "flocks_usage_utc"
+_usage_revision = 0
+
+
+def usage_revision() -> int:
+    """Local invalidation key for PG dashboard totals between periodic refreshes."""
+    return _usage_revision
+
+
 _CREATED_AT_UTC_SQL = f"{_UTC_FUNCTION}(created_at)"
 
 
@@ -300,7 +308,8 @@ def _utc_text(value: Optional[str]) -> Optional[str]:
 
 
 async def _with_utc_function(db: aiosqlite.Connection) -> aiosqlite.Connection:
-    await db.create_function(_UTC_FUNCTION, 1, _utc_text, deterministic=True)
+    if not Storage.uses_postgres():
+        await db.create_function(_UTC_FUNCTION, 1, _utc_text, deterministic=True)
     return db
 
 
@@ -580,6 +589,8 @@ async def record_usage(req: RecordUsageRequest) -> UsageRecord:
         )
         await db.commit()
 
+    global _usage_revision
+    _usage_revision += 1
     return UsageRecord(
         id=record_id,
         provider_id=req.provider_id,

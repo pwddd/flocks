@@ -42,6 +42,7 @@ describe('DelegateDetailSheet', () => {
         compact: false,
         pageCanvas: true,
         showTimestamp: true,
+        showActions: false,
         collapseIntermediateSteps: true,
         processGroupsDefaultOpen: false,
         processGroupsOpenWhileActive: true,

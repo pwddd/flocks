@@ -131,6 +131,8 @@ flocks stop
 
 ### 3.2 方案 2：Docker 安装
 
+本分支支持 PostgreSQL。参见 [Docker Compose 测试、开发、生产部署与恢复](docker/README.md)。
+
 > [!NOTE]
 > docker 版本暂时 agent-browser headed 模式不可用
 

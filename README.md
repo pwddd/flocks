@@ -132,6 +132,8 @@ Flocks CLI usage: `flocks --help`
 
 ### 3.2 Option 2: Docker Installation
 
+For PostgreSQL, see the [Compose development, test, release and recovery guide (Chinese)](docker/README.md).
+
 > [!NOTE]
 > In the Docker installation, the agent-browser headed mode is currently unavailable.
 

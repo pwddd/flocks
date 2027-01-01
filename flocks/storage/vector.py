@@ -188,6 +188,19 @@ async def ensure_vector_tables(db_path: Path) -> Dict[str, Any]:
             status["vector_tables"] = True
             log.info("vector.tables.created")
             
+            if Storage.uses_postgres():
+                await db.executescript("""
+                    CREATE TABLE IF NOT EXISTS memory_fts (
+                        chunk_id TEXT PRIMARY KEY, text TEXT, path TEXT, source TEXT,
+                        scope TEXT, scope_id TEXT, start_line INTEGER, end_line INTEGER
+                    );
+                    CREATE INDEX IF NOT EXISTS memory_fts_gin ON memory_fts
+                        USING gin(to_tsvector('simple', text));
+                """)
+                await db.commit()
+                status["postgres_fts"] = True
+                return status
+
             # Try to create FTS5 table
             try:
                 await db.executescript(FTS5_SCHEMA_SQL)
@@ -403,6 +416,8 @@ async def fts_search(
 
             # Build SQL query
             rank_expression = "rank" if fts_query else "0.0"
+            if fts_query and Storage.uses_postgres():
+                rank_expression = "-ts_rank(to_tsvector('simple', f.text), plainto_tsquery('simple', ?)) AS rank"
             sql = f"""
                 SELECT 
                     f.chunk_id,
@@ -420,8 +435,12 @@ async def fts_search(
             """
             params: list[Any] = [project_id]
             if fts_query:
-                sql += " AND f.text MATCH ?"
-                params.append(fts_query)
+                if Storage.uses_postgres():
+                    sql += " AND to_tsvector('simple', f.text) @@ plainto_tsquery('simple', ?)"
+                    params = [query, project_id, query]
+                else:
+                    sql += " AND f.text MATCH ?"
+                    params.append(fts_query)
 
             if time_range is not None:
                 sql += " AND f.scope = 'global' AND f.path GLOB 'daily/????-??-??.md'"

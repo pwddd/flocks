@@ -29,10 +29,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # ---------------------------------------------------------------------------
 
 
-def test_sqlite_is_the_default(tmp_path):
+def test_postgresql_is_the_default(tmp_path):
     choice = db_backend.backend_choice({"FLOCKS_ROOT": str(tmp_path)})
 
-    assert (choice.backend, choice.source, choice.is_sqlite) == ("sqlite", "default", True)
+    assert (choice.backend, choice.source, choice.is_sqlite) == ("postgresql", "default", False)
 
 
 def test_the_environment_variable_comes_first(tmp_path):
@@ -378,7 +378,7 @@ def test_sqlite_replaces_nothing_even_with_a_backend_installed(tmp_path):
     site = tmp_path / "site"
     _install_backend(site, "standin")
 
-    result = _run(tmp_path, site, {}, PROBE)
+    result = _run(tmp_path, site, {"FLOCKS_DB_BACKEND": "sqlite"}, PROBE)
 
     assert result.returncode == 0, result.stderr
     seen = json.loads(result.stdout.strip().splitlines()[-1])
@@ -599,6 +599,16 @@ REFUSE_TO_OPEN_SQLITE = """
     seen["sqlite_file"] = Storage.get_db_path().exists()
     print(json.dumps(seen))
 """
+
+
+def test_postgresql_without_credentials_never_opens_sqlite(tmp_path):
+    site = tmp_path / "site"
+    site.mkdir()
+    result = _run(tmp_path, site, {}, REFUSE_TO_OPEN_SQLITE)
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.strip().splitlines()[-1])
+    assert "PostgreSQL requires" in seen["refused"]
+    assert not seen["sqlite_file"]
 
 
 @pytest.mark.parametrize("configured", ["environment", "persisted", "connection string"])

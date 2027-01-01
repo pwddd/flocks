@@ -1,16 +1,38 @@
-"""Where the SQLite files behind the SOC suite are, and the workflow packages its pages name.
+"""SOC database routing and the workflow packages its pages name.
 
-``soc.db`` is the suite's own: the triage workflow writes alerts to it and the
+On SQLite, ``soc.db`` is the suite's own: the triage workflow writes alerts to it and the
 SOC pages read them back.  The other three are the runtime's own databases,
 read here for the dashboard's workflow, task and token figures.
 """
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 from pathlib import Path
+import sqlite3
 from typing import Optional
 
 from flocks.db_backend import data_dir
+from flocks.storage import postgres
+
+
+def runtime_available(path):
+    return postgres.enabled() or path.is_file()
+
+
+@contextmanager
+def runtime_reader(path, timeout=1.0, *, writable=False):
+    """Select the active database for SOC, workflow, task and usage queries."""
+    if postgres.enabled():
+        with postgres.report_reader(timeout, writable=writable) as reader:
+            yield reader
+    elif writable:
+        with closing(sqlite3.connect(path, timeout=timeout)) as reader, reader:
+            yield reader
+    else:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)) as reader:
+            yield reader
+
 
 #: Another file to use instead of the installation's own; tests set these.
 SOC_DB: Optional[Path] = None

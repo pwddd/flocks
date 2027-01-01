@@ -1,0 +1,31 @@
+services:
+  db:
+    volumes:
+      - ./init-test.sql:/docker-entrypoint-initdb.d/20-test.sql:ro
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+  check:
+    image: ${FLOCKS_IMAGE}
+    pull_policy: never
+    depends_on:
+      app:
+        condition: service_healthy
+    secrets: [dsn]
+    environment:
+      FLOCKS_DB_BACKEND: postgresql
+      FLOCKS_DB_DSN_FILE: /run/secrets/dsn
+      FLOCKS_ROOT: /tmp/flocks-test
+      FLOCKS_CONFIG_DIR: /tmp/flocks-test/config
+    command:
+      - bash
+      - -ec
+      - |
+        curl -fsS http://app:5173/health
+        python docker/pg_smoke.py
+        python docker/migration_smoke.py
+        python -m pytest -q -rs tests/storage tests/test_db_backend.py tests/scene_data/test_scene_data_store.py \
+          tests/hub/test_soc_dashboard_schema.py tests/hub/test_soc_suite_store_clients.py \
+          tests/hub/test_soc_workspace_query.py tests/contracts/access/test_soc_alert_filters.py \
+          tests/workflow/test_stream_alert_triage_persistence.py

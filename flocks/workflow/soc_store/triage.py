@@ -1,5 +1,5 @@
 """
-Writing triaged alerts to the SOC alert store, on SQLite.
+Writing triaged alerts to the active SOC alert store.
 
 The triage workflow hands its first-seen alerts to ``persist_triage_alerts``
 (through the ``soc`` service a workflow's python nodes get, see
@@ -17,13 +17,18 @@ from __future__ import annotations
 import datetime as _datetime
 import json
 import os
+from pathlib import Path
 import re
-import sqlite3
 import time
 
 from . import _paths
 
 def _ensure_soc_db_schema(conn):
+    if _paths.postgres.enabled():
+        if conn.execute("SELECT to_regclass('alert_records')").fetchone()[0] is None:
+            from .postgres import schema
+            conn.execute(schema())
+        return
     conn.execute("""
         CREATE TABLE IF NOT EXISTS alert_records (
             row_id TEXT PRIMARY KEY,
@@ -315,7 +320,7 @@ def _triage_write_soc_db(db_path, alerts, run_id, default_source_file=''):
 
     insert_rows = []
     update_rows = []
-    with sqlite3.connect(db_path, timeout=30) as conn:
+    with _paths.runtime_reader(Path(db_path), timeout=30, writable=True) as conn:
         conn.execute('BEGIN IMMEDIATE')
         _ensure_soc_db_schema(conn)
         existing_by_key = _load_existing_soc_rows(
@@ -365,7 +370,7 @@ def _triage_write_soc_db(db_path, alerts, run_id, default_source_file=''):
 
     persisted_rows = len(insert_rows) + len(update_rows)
     return {
-        'path': db_path,
+        'path': 'postgresql:alert_records' if _paths.postgres.enabled() else db_path,
         'table': 'alert_records',
         'rows': persisted_rows,
         'inserted_rows': len(insert_rows),
@@ -391,7 +396,7 @@ def ensure_schema() -> None:
     """Create the alert store, or bring an older one up to date."""
     db_path = _paths.soc_db()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path, timeout=30) as conn:
+    with _paths.runtime_reader(Path(db_path), timeout=30, writable=True) as conn:
         conn.execute('BEGIN IMMEDIATE')
         _ensure_soc_db_schema(conn)
         conn.commit()
@@ -400,4 +405,4 @@ def ensure_schema() -> None:
 def persist_triage_alerts(alerts, run_id, source_file=''):
     """Store triaged alerts, one row per dedup_key; says where and how many rows it wrote."""
     result = _triage_write_soc_db(_paths.soc_db(), alerts, run_id, source_file)
-    return {'backend': 'sqlite', 'unchanged_rows': 0, **result}
+    return {'backend': 'postgresql' if _paths.postgres.enabled() else 'sqlite', 'unchanged_rows': 0, **result}

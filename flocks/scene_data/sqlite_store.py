@@ -237,6 +237,8 @@ def _group_value(kind: str, value: Any) -> Any:
 class SQLiteStore:
     """Scene data kept in a SQLite file; safe to share between threads of one process."""
 
+    query_class = _Query
+
     def __init__(self, path: Path, *, timeout: float = 30.0) -> None:
         self.path = Path(path)
         self._timeout = timeout
@@ -330,7 +332,7 @@ class SQLiteStore:
         return {"record": json.loads(row[0]) if row else None}
 
     def _op_find(self, con: sqlite3.Connection, request: dict) -> dict:
-        query = _Query()
+        query = self.query_class()
         sql = _filtered(query, request, "data")
         keys = [query.sort_key(item["path"], item["desc"]) for item in request["order"]] or ["created_at ASC"]
         if not request["order"] or request["order"][-1]["path"] != ["id"]:
@@ -342,11 +344,11 @@ class SQLiteStore:
 
     def _op_count(self, con: sqlite3.Connection, request: dict) -> dict:
         if request["group_by"] is None:
-            query = _Query()
+            query = self.query_class()
             sql = _filtered(query, request, "count(*)")
             return {"count": con.execute(sql, query.params).fetchone()[0]}
         path = _path(request["group_by"])
-        query = _Query()
+        query = self.query_class()
         kind = (f"CASE {query.type(path)} WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number' "
                 "WHEN 'text' THEN 'text' WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' "
                 "WHEN 'object' THEN 'json' WHEN 'array' THEN 'json' ELSE 'null' END")
@@ -361,7 +363,7 @@ class SQLiteStore:
         return {"groups": groups, "truncated": len(rows) > MAX_GROUPS}
 
     def _op_update(self, con: sqlite3.Connection, request: dict) -> dict:
-        query = _Query()
+        query = self.query_class()
         sql = _filtered(query, request, "data") + " AND id = ?"
         query.params.append(request["id"])
         row = con.execute(sql, query.params).fetchone()
@@ -377,7 +379,7 @@ class SQLiteStore:
     def _op_update_many(self, con: sqlite3.Connection, request: dict) -> dict:
         updated, last = 0, ""
         while True:
-            query = _Query()
+            query = self.query_class()
             sql = _filtered(query, request, "id, data") + " AND id > ? ORDER BY id LIMIT ?"
             query.params.extend([last, _CHUNK])
             rows = con.execute(sql, query.params).fetchall()
@@ -419,7 +421,7 @@ class SQLiteStore:
         return {"deleted": cursor.rowcount > 0}
 
     def _op_delete_many(self, con: sqlite3.Connection, request: dict) -> dict:
-        query = _Query()
+        query = self.query_class()
         query.params.extend([request["scene"], request["collection"]])
         sql = "DELETE FROM scene_records WHERE scene = ? AND collection = ?"
         if request["where"]:

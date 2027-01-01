@@ -120,6 +120,7 @@ def test_installer_covers_manual_requirements() -> None:
 def test_env_template_pins_service_settings() -> None:
     text = ENV_TEMPLATE.read_text(encoding="utf-8")
     required = {
+        "FLOCKS_DB_BACKEND": "sqlite",
         "HOME": "@DATA_HOME@",
         "FLOCKS_ROOT": "@DATA_HOME@/.flocks",
         "FLOCKS_INSTALL_ROOT": "@INSTALL_ROOT@",

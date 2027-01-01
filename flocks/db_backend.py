@@ -1,7 +1,7 @@
 """
 Which database backend this process runs on, and the runtime modules it replaces.
 
-SQLite is the runtime's own backend and replaces nothing.  Any other backend
+PostgreSQL and SQLite are built in and replace nothing. Any other backend
 is provided by an installed distribution, registered under the
 ``flocks.db_backends`` entry-point group with the backend's name.  The object
 the entry point names carries ``modules``: for each runtime module the backend
@@ -29,11 +29,9 @@ first of:
        {"backend": "<name>", "dsn_file": "/path/to/a/file/holding/the/dsn"}
 
 3. when ``FLOCKS_DB_DSN`` or ``FLOCKS_DB_DSN_FILE`` is set (deployments
-   configured before there was a choice to make), the installed backend that
-   takes a connection string: the only one installed, or the one that claims
-   it (``claims_dsn``).  With none installed the choice is a backend nothing
-   provides, so the start is refused rather than run on a new SQLite database;
-4. ``sqlite``.
+   configured before there was a choice to make), PostgreSQL for its URLs
+   and standalone DSN files, otherwise the installed provider claiming it;
+4. ``postgresql``.
 
 A backend may answer to other names as well (``aliases``); the choice takes
 the name it is installed under.
@@ -68,6 +66,7 @@ CHOICE_FILE_NAME = "database.json"
 COMMITMENT_FILE_NAME = "storage-backend.json"
 
 SQLITE = "sqlite"
+POSTGRESQL = "postgresql"
 
 #: Runtime modules a backend replaces.  A backend replaces every one of them or
 #: none: they share transactions and lease state (a message write checks the
@@ -401,9 +400,14 @@ def backend_choice(environ: Optional[Mapping[str, str]] = None) -> BackendChoice
     if persisted is not None:
         return persisted
     for name in (DSN_ENV, DSN_FILE_ENV):
-        if (source.get(name) or "").strip():
+        value = (source.get(name) or "").strip()
+        if value:
+            if value.startswith(("postgres://", "postgresql://")) or (
+                name == DSN_FILE_ENV and not _backend_entries()
+            ):
+                return BackendChoice(backend=POSTGRESQL, source=name)
             return BackendChoice(backend=_connection_string_backend(), source=name)
-    return BackendChoice(backend=SQLITE, source="default")
+    return BackendChoice(backend=POSTGRESQL, source="default")
 
 
 def _provider_for(backend: str) -> tuple[Optional[str], Any]:

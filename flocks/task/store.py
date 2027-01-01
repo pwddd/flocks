@@ -164,6 +164,8 @@ class TaskStore:
 
     @classmethod
     async def _open_connection(cls) -> aiosqlite.Connection:
+        if Storage.uses_postgres():
+            return await Storage.open_persistent(cls.get_db_path())
         db = await aiosqlite.connect(
             cls.get_db_path(), timeout=Storage._sqlite_timeout_s, isolation_level=None,
         )
@@ -210,7 +212,8 @@ class TaskStore:
             await cls._conn.executescript(_TASKS_DDL)
             for stmt in _INDEX_STMTS:
                 await cls._conn.execute(stmt)
-            await cls._migrate_task_tables_to_tasks_db(tasks_db_existed_before_init=db_existed_before_init)
+            if not Storage.uses_postgres():
+                await cls._migrate_task_tables_to_tasks_db(tasks_db_existed_before_init=db_existed_before_init)
             await cls._conn.execute("PRAGMA query_only=ON")
             cls._write_conn = await cls._open_connection()
             cls._initialized = True

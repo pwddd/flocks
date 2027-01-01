@@ -176,6 +176,15 @@ async def ensure_session_search_tables(db_path: Path) -> bool:
     """
     async with Storage.connect(db_path) as db:
         await db.executescript(SESSION_SEARCH_META_SCHEMA_SQL)
+        if Storage.uses_postgres():
+            schema = SESSION_SEARCH_SCHEMA_SQL.split("CREATE VIRTUAL TABLE")[0]
+            await db.executescript(schema.replace("id INTEGER PRIMARY KEY", "id BIGSERIAL PRIMARY KEY") + """
+                CREATE TABLE IF NOT EXISTS session_transcript_fts (rowid BIGINT PRIMARY KEY, text TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS transcript_fts_gin ON session_transcript_fts
+                    USING gin(to_tsvector('simple', text));
+            """)
+            await db.commit()
+            return True
         tokenizer = FTS5_TOKENIZER_CANDIDATES[0]
         try:
             tokenizer = await _probe_fts5_tokenizer(db)
@@ -385,7 +394,7 @@ async def upsert_session_document(
                 message_id, session_id, project_id, role, created_at,
                 source_updated_at, content_hash, indexed_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            """ + (" RETURNING id" if Storage.uses_postgres() else ""),
             (
                 document["message_id"],
                 document["session_id"],
@@ -397,7 +406,7 @@ async def upsert_session_document(
                 indexed_at,
             ),
         )
-        rowid = cursor.lastrowid
+        rowid = (await cursor.fetchone())[0] if Storage.uses_postgres() else cursor.lastrowid
     else:
         rowid = existing[0]
         await db.execute(
@@ -702,6 +711,8 @@ async def session_fts_search(
         if fts_query
         else "session_transcript_fts.text"
     )
+    if Storage.uses_postgres():
+        text_expression = "session_transcript_fts.text"
     sql = f"""
         SELECT
             s.message_id,
@@ -716,8 +727,12 @@ async def session_fts_search(
     """
     params: list[Any] = [project_id]
     if fts_query:
-        sql += " AND session_transcript_fts MATCH ?"
-        params.append(fts_query)
+        if Storage.uses_postgres():
+            sql += " AND to_tsvector('simple', session_transcript_fts.text) @@ plainto_tsquery('simple', ?)"
+            params.append(query)
+        else:
+            sql += " AND session_transcript_fts MATCH ?"
+            params.append(fts_query)
     if readable_session_ids is not None:
         ordered_ids = sorted(readable_session_ids)
         placeholders = ",".join("?" for _ in ordered_ids)
@@ -731,7 +746,11 @@ async def session_fts_search(
             sql += " AND s.created_at < ?"
             params.append(time_range.end_ms)
     if fts_query:
-        sql += " ORDER BY bm25(session_transcript_fts)"
+        if Storage.uses_postgres():
+            sql += " ORDER BY ts_rank(to_tsvector('simple', session_transcript_fts.text), plainto_tsquery('simple', ?)) DESC"
+            params.append(query)
+        else:
+            sql += " ORDER BY bm25(session_transcript_fts)"
     else:
         sql += " ORDER BY s.created_at DESC"
     sql += " LIMIT ?"

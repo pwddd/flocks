@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Case list (编号 | 场景):
 //   FP1 a machine with the Python enterprise package: its licence is the platform row of the licence
@@ -114,7 +114,11 @@ const base = {
 };
 const offer = { url: 'https://console.example/r.run', sha256: 'a'.repeat(64), release_id: '2026.11.5-linux-arm64', version: '2026.11.5', size: 10, filename: 'flockspro-2026.11.5-linux-arm64.run' };
 
+afterEach(() => { vi.useRealTimers(); });
+
 beforeEach(() => {
+  // Between the September 2026 expired fixture and the January 2027 active one.
+  vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
   vi.clearAllMocks();
   consoleConnectivity.mockResolvedValue({ configured: true, online: true, console_host: 'console.example', checked_at: '' });
   consoleLoginSession.mockResolvedValue({ logged_in: true, account_name: 'ops@example.com' });

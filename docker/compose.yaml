@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: flocks
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    secrets: [admin, password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-flocks.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/password) psql -h 127.0.0.1 -U flocks -d flocks -Atqc 'SELECT 1'"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    stop_grace_period: 60s
+
+  app:
+    image: ${FLOCKS_IMAGE:?Set FLOCKS_IMAGE}
+    command: ["flocks", "serve", "--host", "0.0.0.0", "--port", "5173"]
+    environment:
+      FLOCKS_DB_BACKEND: postgresql
+      FLOCKS_DB_DSN_FILE: /run/secrets/dsn
+    secrets: [dsn]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - state:/home/flocks/.flocks
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5173/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 12
+    stop_grace_period: 60s
+
+volumes:
+  pgdata:
+  state:
+
+secrets:
+  admin:
+    file: ./.local/${FLOCKS_STAGE:?Set FLOCKS_STAGE}/admin
+  password:
+    file: ./.local/${FLOCKS_STAGE}/password
+  dsn:
+    file: ./.local/${FLOCKS_STAGE}/dsn

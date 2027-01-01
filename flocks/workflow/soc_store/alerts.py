@@ -1,9 +1,8 @@
 """
-Alert records and workflow runs as the SOC query tool reads them, from SQLite.
+Alert records and workflow runs for the SOC query tool.
 
 ``soc_workspace_query`` holds no SQL: it turns its filters into the criteria
-:func:`search` takes and lays the rows out.  The alerts come from ``soc.db``,
-the workflow figures from the runtime's ``workflow.db``.
+:func:`search` takes and lays the rows out.  Both use the runtime database backend.
 
 A database backend replaces ``flocks.workflow.soc_store`` as a whole (see
 ``flocks.db_backend``) and answers the same questions from its own tables.
@@ -18,8 +17,8 @@ from typing import Any, Optional
 from . import _paths
 
 #: What the tool and the alert page report as the kind of store they read.
-DATA_SOURCE = "sqlite"
-DATA_SOURCE_LABEL = "SQLite"
+DATA_SOURCE = "postgresql" if _paths.postgres.enabled() else "sqlite"
+DATA_SOURCE_LABEL = "PostgreSQL" if _paths.postgres.enabled() else "SQLite"
 
 # The triage workflow stores its verdict in triage_attack_verdict /
 # triage_attack_success; the SOC overview and alert pages read those first.
@@ -98,14 +97,14 @@ def source_info() -> dict[str, Any]:
     return {
         "dataSource": DATA_SOURCE,
         "socDb": str(soc_db),
-        "socDbExists": soc_db.is_file(),
+        "socDbExists": _paths.runtime_available(soc_db),
         "workflowDb": str(workflow_db),
-        "workflowDbExists": workflow_db.is_file(),
+        "workflowDbExists": _paths.runtime_available(workflow_db),
     }
 
 
 def _require(path, label: str) -> None:
-    if not path.is_file():
+    if not _paths.runtime_available(path):
         raise FileNotFoundError(f"{label} does not exist: {path}")
 
 
@@ -171,7 +170,7 @@ def search(criteria: dict[str, Any], *, limit: int, offset: int, order: str = "d
     """
     count_query = f"SELECT COUNT(*) FROM alert_records WHERE {where}"
 
-    with sqlite3.connect(soc_db) as conn:
+    with _paths.runtime_reader(soc_db) as conn:
         conn.row_factory = sqlite3.Row
         total = int(conn.execute(count_query, params).fetchone()[0])
         rows = [dict(row) for row in conn.execute(query, [*params, limit, offset]).fetchall()]
@@ -199,10 +198,10 @@ def search(criteria: dict[str, Any], *, limit: int, offset: int, order: str = "d
 def record_fields() -> list[str]:
     """The field names of one stored alert, as a sample of what a record holds."""
     soc_db = _paths.soc_db()
-    if not soc_db.is_file():
+    if not _paths.runtime_available(soc_db):
         return []
     try:
-        with sqlite3.connect(soc_db) as conn:
+        with _paths.runtime_reader(soc_db) as conn:
             row = conn.execute("SELECT record_json FROM alert_records LIMIT 1").fetchone()
         if not row:
             return []
@@ -215,10 +214,10 @@ def record_fields() -> list[str]:
 def latest_date() -> str:
     """The latest date alerts are stored for; empty without any."""
     soc_db = _paths.soc_db()
-    if not soc_db.is_file():
+    if not _paths.runtime_available(soc_db):
         return ""
     try:
-        with sqlite3.connect(soc_db) as conn:
+        with _paths.runtime_reader(soc_db) as conn:
             row = conn.execute("SELECT MAX(asset_date) FROM alert_records").fetchone()
         return str(row[0] or "")
     except Exception:
@@ -234,7 +233,8 @@ def workflow_runs(
 ) -> dict[str, list[dict[str, Any]]]:
     """Workflow call statistics and the latest executions, of one workflow or all."""
     workflow_db = _paths.workflow_db()
-    _require(workflow_db, "workflow database")
+    if not _paths.runtime_available(workflow_db):
+        _require(workflow_db, "workflow database")
     stats_params: list[Any] = []
     stats_where = ""
     if workflow_id:
@@ -254,7 +254,7 @@ def workflow_runs(
         exec_params.append(end_ms)
     exec_where_sql = " AND ".join(exec_where) if exec_where else "1=1"
 
-    with sqlite3.connect(workflow_db) as conn:
+    with _paths.runtime_reader(workflow_db) as conn:
         conn.row_factory = sqlite3.Row
         stats_rows = conn.execute(
             f"""
