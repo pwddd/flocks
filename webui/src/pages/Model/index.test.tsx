@@ -672,9 +672,9 @@ describe('ModelPage configure provider dialog', () => {
     await user.click(await screen.findByTitle('Configure'));
     expect(await screen.findByTestId('entity-sheet')).toBeInTheDocument();
     expect(mocks.getCredentials).toHaveBeenCalledWith('openai');
-    expect(mocks.revealCredentials).not.toHaveBeenCalled();
+    expect(mocks.revealCredentials).toHaveBeenCalledWith('openai');
     expect(screen.getByLabelText('API Key')).toHaveAttribute('type', 'password');
-    expect(screen.queryByTitle('form.show')).not.toBeInTheDocument();
+    expect(screen.getByTitle('form.show')).toBeInTheDocument();
   }
 
   async function openAddModelDialog(user: ReturnType<typeof userEvent.setup>) {
@@ -821,7 +821,7 @@ describe('ModelPage configure provider dialog', () => {
   });
 
   it('checks the gateway with unsaved SSL settings and saves only what changed', async () => {
-    mocks.getCredentials.mockResolvedValue({
+    mocks.revealCredentials.mockResolvedValue({
       data: {
         secret_id: 'openai_llm_key', // secret-guard: allow (test value)
         api_key: undefined, // secret-guard: allow (test value)
@@ -857,7 +857,7 @@ describe('ModelPage configure provider dialog', () => {
   });
 
   it('saves a pasted CA certificate', async () => {
-    mocks.getCredentials.mockResolvedValue({
+    mocks.revealCredentials.mockResolvedValue({
       data: {
         secret_id: 'openai_llm_key', api_key: undefined, api_key_masked: 'sk-***1234', // secret-guard: allow (test value)
         base_url: 'https://gateway.internal/v1', has_credential: true, verify_ssl: true, ca_cert: null, tls_configurable: true,
@@ -875,8 +875,7 @@ describe('ModelPage configure provider dialog', () => {
   it('saves without the key the dialog opened with, so a key rotated meanwhile is kept', async () => {
     const user = userEvent.setup(); await openConfigureDialog(user);
     await screen.findByRole('switch', { name: 'compact.enableModel gpt-4o' });
-    expect(screen.getByLabelText('API Key')).toHaveValue('');
-    expect(screen.getByLabelText('API Key')).toHaveAttribute('placeholder', 'sk-***1234');
+    expect(screen.getByLabelText('API Key')).toHaveValue('sk-existing-secret-1234');
     await user.click(screen.getByRole('button', { name: 'compact.save' }));
     await waitFor(() => expect(mocks.setCredentials).toHaveBeenCalledTimes(1));
     expect(mocks.setCredentials.mock.calls[0][1].api_key).toBeUndefined();
@@ -1151,6 +1150,17 @@ describe('ModelPage member access', () => {
     expect(await screen.findByText('detail.noModelsMember')).toBeInTheDocument();
     expect(screen.queryByText('detail.addModelHint')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'addModel' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the ThreatBook key masked even in the admin dialog', async () => {
+    const user = userEvent.setup();
+    mocks.getCredentials.mockResolvedValue({ data: { api_key_masked: 'tb-****1234', has_credential: true } });
+    renderWithRouter(<ModelPage />);
+    await user.click(await screen.findByTitle('Configure'));
+    expect(await screen.findByLabelText('API Key')).toHaveValue('tb-****1234');
+    expect(mocks.getCredentials).toHaveBeenCalledWith('threatbook-cn-llm');
+    expect(mocks.revealCredentials).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('form.show')).not.toBeInTheDocument();
   });
 
   it('keeps single-model and batch connection tests for admins', async () => {
