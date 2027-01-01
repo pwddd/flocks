@@ -657,6 +657,10 @@ else:
 try:
     if env_file:
         choice = db_backend.backend_choice(environ)
+        # Only an unconfigured installation inherits this SQLite-only package's
+        # service template. Explicit choices, DSNs and ownership checks still win.
+        if choice.source == "default":
+            choice = db_backend.BackendChoice(db_backend.SQLITE, "offline package")
     else:
         choice = db_backend.persisted_choice(environ) or db_backend.BackendChoice(db_backend.SQLITE, "default")
     # Persisted ownership outlives database.json and the backend package.
